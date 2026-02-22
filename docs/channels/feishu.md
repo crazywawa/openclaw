@@ -330,6 +330,126 @@ After approval, you can chat normally.
 
 ---
 
+## 面向学校的部署模式：后台管理 + Web 与飞书双端
+
+对于学校场景，建议把 OpenClaw 作为运行时，把权限与功能策略统一收敛到后台管理系统：
+
+- **网关运行时（OpenClaw）**：接收飞书事件、承载 Web 会话、执行工具能力。
+- **后台管理（你的业务系统）**：维护学校、教师、学生、班级与功能策略。
+- **前端（教师端与学生端）**：根据后台策略动态展示可用功能。
+
+基础设施层面，建议保留一份共享网关配置：
+
+- 主配置：`~/.openclaw/openclaw.json`
+- 配对与允许列表状态：`~/.openclaw/credentials/`
+
+### 多学校、多教师、多学生的权限模型
+
+建议在后台使用基于角色的权限（RBAC），再把关键决策投影到 OpenClaw 的频道配置。
+
+推荐基础角色：
+
+- `platform_admin`：平台级学校开通、策略模板、租户治理
+- `school_admin`：校级教师管理、班级管理、功能开关
+- `teacher`：可使用备课与教学流程
+- `student`：仅可使用学生可见能力
+
+MVP（先做教师备课）推荐的频道策略：
+
+1. **教师私聊**：`dmPolicy: "allowlist"`，仅将教师 `open_id` 写入 `allowFrom`
+2. **学生私聊**：MVP 阶段默认不放开（不要把学生 ID 放进 `allowFrom`）
+3. **班级群聊**：`groupPolicy: "allowlist"`，仅教师 ID 写入 `groupAllowFrom`
+4. **提及触发**：群内保持 `requireMention: true`，确保显式触发
+
+```json5
+{
+  channels: {
+    feishu: {
+      enabled: true,
+      dmPolicy: "allowlist",
+      allowFrom: ["ou_teacher_alice", "ou_teacher_bob", "ou_teacher_carla"],
+      groupPolicy: "allowlist",
+      groupAllowFrom: ["ou_teacher_alice", "ou_teacher_bob", "ou_teacher_carla"],
+      groups: {
+        "*": { requireMention: true },
+        oc_grade7_math: { requireMention: true },
+        oc_grade8_english: { requireMention: true },
+      },
+    },
+  },
+}
+```
+
+### 配置分别放在哪里
+
+- **OpenClaw 配置**（`~/.openclaw/openclaw.json`）：频道连接、allowlist、路由 bindings。
+- **OpenClaw 凭据目录**（`~/.openclaw/credentials/`）：配对请求与已批准条目。
+- **后台数据库**：用户、学校、班级、角色绑定、功能开关。
+
+推荐分工：
+
+- 长期业务策略保存在后台。
+- 运行时准入（`allowFrom`、`groupAllowFrom`）按变更或定时同步到 OpenClaw。
+
+### 按配置动态展示前端功能
+
+把功能开关放在后台策略中，并向前端返回“按用户计算后的能力载荷（capability payload）”。
+
+示例：
+
+```json
+{
+  "role": "teacher",
+  "features": {
+    "lessonPrep": true,
+    "quizBuilder": true,
+    "studentSelfStudy": false,
+    "grading": true,
+    "classReport": true
+  }
+}
+```
+
+飞书侧应复用同一套策略判断：
+
+- 教师专属命令（如 `/lesson`、`/quiz`）必须校验教师角色。
+- 学生能力命令（如 `/practice`）仅在功能策略开启时可用。
+- 无权限调用应返回明确的权限提示。
+
+### Web 与飞书双端一致性
+
+建议使用一个策略引擎服务两种交互面：
+
+1. **Web 端**：用户通过学校身份体系登录，前端按能力载荷渲染。
+2. **飞书端**：将消息发送者 `open_id` 映射到业务用户，再执行同样的能力校验。
+3. **一致性原则**：后台关闭的功能，在 Web 与飞书都必须关闭。
+
+这样可以避免双端权限逻辑分叉，减少角色漂移。
+
+### MVP 之后的扩展路径
+
+当不同年级或学科需要更强隔离时，接入 [Multi-Agent Routing](/concepts/multi-agent)：
+
+- 每个年级或学科一个 `agentId`
+- 将班级群/账号通过 bindings 路由到对应 agent
+- 统一治理留在后台，agent 内实现 prompt、记忆与文件隔离
+
+学校管理员操作清单：
+
+1. `openclaw pairing list feishu`
+2. 只审核并批准教师请求
+3. 将批准教师 ID 同步到 `channels.feishu.allowFrom` 与 `channels.feishu.groupAllowFrom`
+4. `openclaw gateway restart`
+5. `openclaw channels status --probe`
+
+参考：
+
+- [Pairing](/channels/pairing)
+- [Groups](/channels/groups)
+- [Multi-Agent Routing](/concepts/multi-agent)
+
+---
+
 ## Get group/user IDs
 
 ### Group IDs (chat_id)
